@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Simulador MBR</title>
+<style>
+  body { font-family: sans-serif; margin: 0; background: #f5f6f8; color: #222; }
+  header { background: #17324d; color: white; padding: 12px 20px; }
+  header h1 { margin: 0; font-size: 20px; }
+  section { background: white; margin: 14px 20px; padding: 14px; border-radius: 6px;
+            box-shadow: 0 1px 3px #ccc; }
+  label { display: inline-block; margin: 4px 10px 4px 0; font-size: 13px; }
+  input, select { padding: 4px 6px; border: 1px solid #aaa; border-radius: 3px; width: 110px; }
+  input.feed { width: 260px; }
+  button { padding: 6px 14px; margin: 6px 6px 0 0; cursor: pointer; border: 0;
+           background: #2c6da4; color: white; border-radius: 4px; }
+  button.secondary { background: #667; }
+  #status { font-family: monospace; margin-top: 10px; font-size: 13px; }
+  #status.error { color: #b00; white-space: pre-wrap; }
+  .plots { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+  .panel { border: 1px solid #ddd; border-radius: 4px; padding: 6px; position: relative; }
+  .panel h3 { margin: 0 0 4px; font-size: 13px; }
+  canvas { width: 100%; height: 190px; background: #fafafa; }
+  .tip { position: absolute; right: 8px; top: 26px; font: 11px monospace;
+         color: #333; background: #fff9; pointer-events: none; }
+  .hint { font-size: 12px; color: #666; }
+</style>
+</head>
+<body>
+<header><h1>Simulador MBR — diseño, ejecución y resultados</h1></header>
+
+<section>
+  <strong>Diseño (genera SIMULATOR_config.json)</strong>
+  <div style="margin-top:8px">
+    <label>aceleración <input id="acceleration" type="number" value="54000"></label>
+    <button class="secondary" onclick="setAccel(2)">2</button>
+    <button class="secondary" onclick="setAccel(4)">4</button>
+    <button class="secondary" onclick="setAccel(60)">60</button>
+    <button class="secondary" onclick="setAccel(54000)">54000</button>
+  </div>
+  <div>
+    <label>step_minutes (min simulados por paso)
+      <input id="step_minutes" type="number" step="any" min="0.01" value="1"></label>
+  </div>
+  <div>
+    <label>Glucose_feed <input id="Glucose_feed" type="number" value="200"></label>
+    <label>Induction_time <input id="Induction_time" type="number" value="10"></label>
+    <label>Inductor_conc <input id="Inductor_conc" type="number" value="1"></label>
+    <label>pH_setpoint <input id="pH_setpoint" type="number" step="any" min="0" max="14" value="7"></label>
+    <label>T_setpoint <input id="T_setpoint" type="number" step="any" min="20" max="50" value="37"></label>
+  </div>
+  <div>
+    <label>Feed_pulse (un valor o lista por pulso)
+      <input id="Feed_pulse" class="feed" value="5"></label>
+  </div>
+  <button onclick="generateConfig()">Generar config</button>
+  <button id="runBtn" onclick="runSimulator()">Ejecutar simulador</button>
+  <button id="stopRunBtn" class="secondary" onclick="stopExecution()" disabled>Detener ejecución</button>
+  <button class="secondary" onclick="stopApp()">Detener app</button>
+  <div id="status"></div>
+</section>
+
+<section>
+  <strong>Resultados</strong>
+  <label style="margin-left:12px">reactor
+    <select id="reactor" onchange="fetchData()"></select>
+  </label>
+  <button class="secondary" onclick="fetchData()">Actualizar gráficos</button>
+  <div class="hint">Pasa el mouse sobre un gráfico para ver el valor en el punto más cercano.</div>
+  <div class="plots">
+    <div class="panel"><h3>Xv</h3><canvas id="Xv"></canvas><div class="tip"></div></div>
+    <div class="panel"><h3>Glucose</h3><canvas id="Glucose"></canvas><div class="tip"></div></div>
+    <div class="panel"><h3>Acetate</h3><canvas id="Acetate"></canvas><div class="tip"></div></div>
+    <div class="panel"><h3>DOT</h3><canvas id="DOT"></canvas><div class="tip"></div></div>
+    <div class="panel"><h3>Fluo_GFP</h3><canvas id="Fluo_GFP"></canvas><div class="tip"></div></div>
+    <div class="panel"><h3>pH</h3><canvas id="pH"></canvas><div class="tip"></div></div>
+    <div class="panel"><h3>Feed acumulado (ml)</h3><canvas id="Feed"></canvas><div class="tip"></div></div>
+  </div>
+</section>
+
+<script>
+const COLORS = ['#2c6da4', '#d33', '#2a8', '#e80', '#83c', '#555'];
+let pollTimer = null;
+let plotData = {};
+
+function setAccel(value) { document.getElementById('acceleration').value = value; }
+
+function payload() {
+  return {
+    acceleration: Number(document.getElementById('acceleration').value),
+    step_minutes: Number(document.getElementById('step_minutes').value),
+    Glucose_feed: Number(document.getElementById('Glucose_feed').value),
+    Induction_time: Number(document.getElementById('Induction_time').value),
+    Inductor_conc: Number(document.getElementById('Inductor_conc').value),
+    pH_setpoint: Number(document.getElementById('pH_setpoint').value),
+    T_setpoint: Number(document.getElementById('T_setpoint').value),
+    Feed_pulse: document.getElementById('Feed_pulse').value
+  };
+}
+
+function status(text, isError) {
+  const el = document.getElementById('status');
+  el.textContent = text;
+  el.className = isError ? 'error' : '';
+}
+
+async function stopApp() {
+  if (pollTimer) clearTimeout(pollTimer);
+  document.getElementById('stopRunBtn').disabled = true;
+  try {
+    await fetch('/api/shutdown', {method: 'POST'});
+    status('App detenida. Podés cerrar esta pestaña.');
+  } catch (e) { status('No se pudo detener: ' + e.message, true); }
+}
+
+async function stopExecution() {
+  try {
+    const res = await fetch('/api/stop', {method: 'POST'});
+    const data = await res.json();
+    if (!data.ok) { status(data.error, true); return; }
+    status('Deteniendo ejecución...');
+    document.getElementById('stopRunBtn').disabled = true;
+  } catch (e) { status(e.message, true); }
+}
+
+async function getConfig() {
+  const cfg = await (await fetch('/api/config')).json();
+  document.getElementById('acceleration').value = cfg.acceleration;
+  document.getElementById('step_minutes').value = cfg.step_minutes;
+  document.getElementById('Glucose_feed').value = cfg.Glucose_feed;
+  document.getElementById('Induction_time').value = cfg.Induction_time;
+  document.getElementById('Inductor_conc').value = cfg.Inductor_conc;
+  document.getElementById('pH_setpoint').value = cfg.pH_setpoint;
+  document.getElementById('T_setpoint').value = cfg.T_setpoint;
+  document.getElementById('Feed_pulse').value =
+    Array.from(new Set(cfg.Feed_pulse)).length === 1 ? cfg.Feed_pulse[0] : cfg.Feed_pulse.join(' ');
+  const sel = document.getElementById('reactor');
+  sel.innerHTML = '';
+  cfg.reactors.forEach(function(r) {
+    const option = document.createElement('option');
+    option.value = r; option.textContent = r;
+    sel.appendChild(option);
+  });
+  // Document the number of pulses without forcing a value on the user.
+  document.getElementById('Feed_pulse').title = cfg.time_pulse.length + ' pulsos';
+}
+
+async function generateConfig() {
+  try {
+    const res = await fetch('/api/config', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload())
+    });
+    const data = await res.json();
+    status(data.ok ? 'Config generada (acceleration=' + data.acceleration +
+      ', step_minutes=' + data.step_minutes + ')' : data.error, !data.ok);
+  } catch (e) { status(e.message, true); }
+}
+
+async function runSimulator() {
+  try {
+    const res = await fetch('/api/run', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload())
+    });
+    const data = await res.json();
+    if (!data.ok) { status(data.error, true); return; }
+    status('Ejecutando simulación...');
+    document.getElementById('runBtn').disabled = true;
+    document.getElementById('stopRunBtn').disabled = false;
+    pollStatus();
+  } catch (e) { status(e.message, true); }
+}
+
+async function pollStatus() {
+  const data = await (await fetch('/api/status')).json();
+  status('[' + data.status + '] ' + data.message, data.status === 'error');
+  if (data.status === 'running') {
+    pollTimer = setTimeout(pollStatus, 1000);
+  } else {
+    pollTimer = null;
+    document.getElementById('runBtn').disabled = false;
+    document.getElementById('stopRunBtn').disabled = true;
+    if (data.status === 'done' || data.status === 'stopped') fetchData();
+  }
+}
+
+async function fetchData() {
+  const reactor = document.getElementById('reactor').value;
+  if (!reactor) return;
+  const data = await (await fetch('/api/data?reactor=' + encodeURIComponent(reactor))).json();
+  if (data.error) { status(data.error, true); return; }
+  plotData = {
+    time: data.time,
+    series: data.species.map(function(name) {
+      return {id: name, x: data.time, y: data.series[name]};
+    }).concat([{id: 'Feed', x: data.feed_time, y: data.feed}])
+  };
+  plotData.series.forEach(function(s, i) { draw('canvas#' + s.id, s, COLORS[i % COLORS.length]); });
+  status('Reactor ' + reactor + ': ' + JSON.stringify(data.current));
+}
+
+function draw(selector, series, color) {
+  const canvas = document.querySelector(selector);
+  const ctx = canvas.getContext('2d');
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  canvas.width = w; canvas.height = h;
+  ctx.clearRect(0, 0, w, h);
+  if (!series.x.length) return;
+  const xmin = Math.min.apply(null, series.x), xmax = Math.max.apply(null, series.x);
+  const ymin = Math.min.apply(null, series.y), ymax = Math.max.apply(null, series.y);
+  const pad = 34, bottom = h - 22;
+  const sx = function(v) { return pad + (v - xmin) / (xmax - xmin || 1) * (w - pad - 8); };
+  const sy = function(v) { return bottom - (v - ymin) / (ymax - ymin || 1) * (bottom - 12); };
+  ctx.strokeStyle = '#ddd'; ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const yy = 12 + i * (bottom - 12) / 4;
+    ctx.beginPath(); ctx.moveTo(pad, yy); ctx.lineTo(w - 8, yy); ctx.stroke();
+  }
+  ctx.fillStyle = '#666'; ctx.font = '10px monospace';
+  ctx.fillText(ymax.toFixed(2), 2, 14);
+  ctx.fillText(ymin.toFixed(2), 2, bottom + 3);
+  ctx.fillText(xmin.toFixed(1) + ' h', pad, h - 5);
+  ctx.fillText(xmax.toFixed(1) + ' h', w - 52, h - 5);
+  ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath();
+  series.x.forEach(function(x, i) {
+    const px = sx(x), py = sy(series.y[i]);
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  });
+  ctx.stroke();
+  canvas.onmousemove = function(ev) {
+    const rect = canvas.getBoundingClientRect();
+    const mouseX = ev.clientX - rect.left;
+    let best = 0, dist = Infinity;
+    series.x.forEach(function(x, i) {
+      const d = Math.abs(sx(x) - mouseX);
+      if (d < dist) { dist = d; best = i; }
+    });
+    canvas.parentElement.querySelector('.tip').textContent =
+      't=' + series.x[best].toFixed(2) + ' h, valor=' + series.y[best].toFixed(4);
+  };
+}
+
+getConfig().then(fetchData).catch(function(e) { status(e.message, true); });
+</script>
+</body>
+</html>

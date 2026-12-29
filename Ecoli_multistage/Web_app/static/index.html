@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Simulador multistage (MBR / MBR2 / 96well / FB)</title>
+<style>
+  body { font-family: sans-serif; margin: 0; background: #f5f6f8; color: #222; }
+  header { background: #17324d; color: white; padding: 12px 20px;
+           display: flex; justify-content: space-between; align-items: center; }
+  header h1 { margin: 0; font-size: 20px; }
+  section { background: white; margin: 14px 20px; padding: 14px; border-radius: 6px;
+            box-shadow: 0 1px 3px #ccc; }
+  label { display: inline-block; margin: 4px 10px 4px 0; font-size: 13px; }
+  input, select { padding: 4px 6px; border: 1px solid #aaa; border-radius: 3px; }
+  input.param { width: 110px; }
+  button { padding: 6px 14px; margin: 6px 6px 0 0; cursor: pointer; border: 0;
+           background: #2c6da4; color: white; border-radius: 4px; }
+  button.secondary { background: #667; }
+  button.danger { background: #b33; margin: 0; }
+  #status { font-family: monospace; margin-top: 10px; font-size: 13px; }
+  #status.error { color: #b00; white-space: pre-wrap; }
+  .toolbar { display: flex; justify-content: space-between; align-items: center;
+             flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .toolbar > div { display: flex; flex-wrap: wrap; align-items: center; }
+  .plots { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+  .panel { border: 1px solid #ddd; border-radius: 4px; padding: 6px; position: relative; }
+  .panel h3 { margin: 0 0 4px; font-size: 13px; }
+  canvas { width: 100%; height: 190px; background: #fafafa; }
+  .tip { position: absolute; right: 8px; top: 26px; font: 11px monospace;
+         color: #333; background: #fff9; pointer-events: none; white-space: pre; }
+  .hint { font-size: 12px; color: #666; }
+  .legend { margin: 8px 0; font-size: 12px; }
+  .legend span { display: inline-block; margin: 2px 12px 2px 0; white-space: nowrap; }
+  .legend i { display: inline-block; width: 12px; height: 3px; vertical-align: middle;
+              margin-right: 4px; }
+  .globals { margin-top: 8px; }
+  .table-wrap { max-height: 440px; overflow: auto; border: 1px solid #ddd;
+                border-radius: 4px; margin-top: 8px; }
+  table.design { border-collapse: separate; border-spacing: 0; font-size: 12px; width: 100%; }
+  table.design th, table.design td { border-bottom: 1px solid #eee; border-right: 1px solid #eee;
+                                     padding: 3px 5px; text-align: left; white-space: nowrap; }
+  table.design thead th { position: sticky; top: 0; background: #eef2f6; z-index: 2; }
+  table.design td:first-child, table.design th:first-child {
+    position: sticky; left: 0; background: #f5f7fa; z-index: 1; font-family: monospace;
+  }
+  table.design thead th:first-child { z-index: 3; }
+  table.design tbody tr:nth-child(even) td:not(:first-child) { background: #fcfcfd; }
+  table.design input { width: 76px; padding: 2px 4px; font-size: 12px; }
+  table.design input.changed { background: #fff3cd; border-color: #e0a800; }
+  .reactor-picker { display: inline-block; position: relative; vertical-align: middle;
+                    margin-left: 12px; }
+  .reactor-menu { position: absolute; left: 0; top: 100%; z-index: 10; background: white;
+                  border: 1px solid #aaa; border-radius: 4px; box-shadow: 0 3px 10px #0003;
+                  padding: 8px; min-width: 190px; }
+  .reactor-menu-actions { margin-bottom: 6px; border-bottom: 1px solid #eee; padding-bottom: 6px; }
+  .reactor-list { max-height: 220px; overflow: auto; }
+  .reactor-list label { display: block; margin: 2px 0; font-family: monospace; font-size: 12px; }
+  .reactor-list input { margin-right: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Simulador multistage — diseño, ejecución y resultados</h1>
+  <button class="danger" id="stopAppBtn" onclick="stopApp()">Detener app</button>
+</header>
+
+<section>
+  <strong>Setup</strong>
+  <label style="margin-left:12px">tipo
+    <select id="setup" onchange="onSetupChange()">
+      <option value="MBR">Simulator_MBR</option>
+      <option value="MBR2">Simulator_MBR2</option>
+      <option value="96well">Simulator_96well</option>
+      <option value="FB">Simulator_FB</option>
+    </select>
+  </label>
+  <div id="designPanel" style="display:none">
+    <div class="hint" id="schemaInfo"></div>
+    <div class="globals" id="globalsForm"></div>
+    <div>
+      <button class="secondary" onclick="applyToAll()">Aplicar última celda a todos</button>
+      <button class="secondary" onclick="resetDefaults()">Restaurar defaults</button>
+    </div>
+    <div class="table-wrap"><table class="design" id="designTable"></table></div>
+  </div>
+  <div style="margin-top:8px">
+    <label>aceleración <input id="acceleration" class="param" type="number" value="54000"></label>
+    <button class="secondary" onclick="setAccel(2)">2</button>
+    <button class="secondary" onclick="setAccel(4)">4</button>
+    <button class="secondary" onclick="setAccel(60)">60</button>
+    <button class="secondary" onclick="setAccel(54000)">54000</button>
+    <label>step_minutes <input id="step_minutes" class="param" type="number" step="any" min="0.01" value="1"></label>
+  </div>
+  <div class="toolbar">
+    <div>
+      <button class="secondary" onclick="regenerateParams()">Regenerar parámetros</button>
+      <button id="designToggleBtn" onclick="toggleDesign()">Generar nuevo diseño</button>
+      <button class="secondary" onclick="regenerateLegacyDesign()">Regenerar diseño</button>
+    </div>
+    <div>
+      <button id="runBtn" onclick="runSimulator()">Ejecutar simulador</button>
+      <button id="stopRunBtn" class="secondary" onclick="stopExecution()" disabled>Detener ejecución</button>
+    </div>
+  </div>
+  <div id="status"></div>
+</section>
+
+<section>
+  <strong>Resultados</strong>
+  <div class="reactor-picker" id="reactorPicker">
+    <button type="button" class="secondary" id="reactorToggle" onclick="toggleReactorPicker()">Reactores: ninguno ▾</button>
+    <div class="reactor-menu" id="reactorMenu" style="display:none">
+      <div class="reactor-menu-actions">
+        <button class="secondary" onclick="selectAllReactors()">Todos</button>
+        <button class="secondary" onclick="clearReactors()">Ninguno</button>
+      </div>
+      <div class="reactor-list" id="reactorList"></div>
+    </div>
+  </div>
+  <button class="secondary" onclick="fetchData()">Actualizar gráficos</button>
+  <div class="hint">Abrí el selector de reactores para elegir uno o varios (las curvas se superponen). Con los 96 wells puede tardar unos segundos. Pasa el mouse sobre un gráfico para ver los valores en el punto más cercano.</div>
+  <div class="legend" id="legend"></div>
+  <div class="plots" id="plots"></div>
+</section>
+
+<script>
+const COLORS = ['#2c6da4', '#d33', '#2a8', '#e80', '#83c', '#a52', '#369', '#a66',
+                '#494', '#07a', '#c69', '#6a3', '#05a', '#c06'];
+let pollTimer = null;
+let schema = null;
+let lastCell = null;
+let plotNames = null;
+
+function setAccel(value) { document.getElementById('acceleration').value = value; }
+function setDesignPanel(visible) {
+  document.getElementById('designPanel').style.display = visible ? '' : 'none';
+  const btn = document.getElementById('designToggleBtn');
+  if (btn) btn.textContent = visible ? 'Aplicar cambios' : 'Generar nuevo diseño';
+}
+
+function status(text, isError) {
+  const el = document.getElementById('status');
+  el.textContent = text;
+  el.className = isError ? 'error' : '';
+}
+
+function currentSetup() { return document.getElementById('setup').value; }
+
+function markChanged(input) {
+  input.className = String(input.value) === String(input.dataset.base) ? '' : 'changed';
+}
+
+function reactorColor(rid) {
+  const idx = schema.reactors.indexOf(rid);
+  if (idx < COLORS.length) return COLORS[idx];
+  return 'hsl(' + Math.round((idx * 137.508) % 360) + ',70%,42%)';
+}
+
+function buildForm() {
+  const globals = document.getElementById('globalsForm');
+  globals.innerHTML = '';
+  schema.global_params.forEach(function(name) {
+    const label = document.createElement('label');
+    label.textContent = name + ' (común) ';
+    const input = document.createElement('input');
+    input.id = 'g_' + name;
+    input.className = 'param';
+    input.type = 'number';
+    input.step = 'any';
+    input.value = schema.defaults[name];
+    label.appendChild(input);
+    globals.appendChild(label);
+  });
+
+  const table = document.getElementById('designTable');
+  table.innerHTML = '';
+  const thead = document.createElement('thead');
+  const hrow = document.createElement('tr');
+  const h0 = document.createElement('th');
+  h0.textContent = 'Reactor';
+  hrow.appendChild(h0);
+  schema.table_params.forEach(function(name) {
+    const th = document.createElement('th');
+    th.textContent = name;
+    hrow.appendChild(th);
+  });
+  thead.appendChild(hrow);
+  table.appendChild(thead);
+
+  const tbody = document.createElement('tbody');
+  schema.reactors.forEach(function(rid) {
+    const tr = document.createElement('tr');
+    const th = document.createElement('th');
+    th.textContent = rid;
+    tr.appendChild(th);
+    schema.table_params.forEach(function(name) {
+      const td = document.createElement('td');
+      const input = document.createElement('input');
+      input.id = 'c_' + rid + '_' + name;
+      input.type = 'number';
+      input.step = 'any';
+      input.dataset.rid = rid;
+      input.dataset.param = name;
+      input.dataset.base = schema.defaults[name];
+      input.value = schema.defaults[name];
+      input.onfocus = function() { lastCell = this; };
+      input.oninput = function() { markChanged(this); };
+      td.appendChild(input);
+      tr.appendChild(td);
+    });
+    tbody.appendChild(tr);
+  });
+  table.appendChild(tbody);
+
+  document.getElementById('schemaInfo').textContent =
+    schema.n_reactors + ' reactores · globales: ' + schema.global_params.join(', ') +
+    ' · columnas: ' + schema.table_params.join(', ');
+
+  const list = document.getElementById('reactorList');
+  list.innerHTML = '';
+  schema.reactors.forEach(function(rid, idx) {
+    const label = document.createElement('label');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.value = rid;
+    cb.checked = idx === 0;
+    cb.onchange = onReactorChange;
+    label.appendChild(cb);
+    label.appendChild(document.createTextNode(rid));
+    list.appendChild(label);
+  });
+  updateReactorButton();
+}
+
+function selectedReactors() {
+  return Array.from(document.querySelectorAll('#reactorList input:checked'))
+    .map(function(cb) { return cb.value; });
+}
+
+function updateReactorButton() {
+  const rids = selectedReactors();
+  const label = rids.length === 0 ? 'ninguno'
+    : (rids.length <= 3 ? rids.join(', ') : rids.length + ' seleccionados');
+  document.getElementById('reactorToggle').textContent = 'Reactores: ' + label + ' ▾';
+}
+
+function toggleReactorPicker() {
+  const menu = document.getElementById('reactorMenu');
+  menu.style.display = menu.style.display === 'none' ? '' : 'none';
+}
+
+document.addEventListener('click', function(ev) {
+  if (!document.getElementById('reactorPicker').contains(ev.target)) {
+    document.getElementById('reactorMenu').style.display = 'none';
+  }
+});
+
+function onReactorChange() {
+  updateReactorButton();
+  fetchData();
+}
+
+function selectAllReactors() {
+  document.querySelectorAll('#reactorList input').forEach(function(cb) { cb.checked = true; });
+  updateReactorButton();
+  fetchData();
+}
+
+function clearReactors() {
+  document.querySelectorAll('#reactorList input').forEach(function(cb) { cb.checked = false; });
+  updateReactorButton();
+  document.getElementById('legend').innerHTML = '';
+  document.getElementById('plots').innerHTML = '';
+  plotNames = null;
+}
+
+function applyToAll() {
+  if (!lastCell || !schema) { status('Hacé clic en una celda primero', true); return; }
+  const param = lastCell.dataset.param;
+  const value = lastCell.value;
+  schema.reactors.forEach(function(rid) {
+    const input = document.getElementById('c_' + rid + '_' + param);
+    if (input) { input.value = value; markChanged(input); }
+  });
+  status('Columna "' + param + '" aplicada a todos los reactores (recordá «Aplicar cambios»)');
+}
+
+function resetDefaults() {
+  if (!schema) return;
+  schema.global_params.forEach(function(name) {
+    document.getElementById('g_' + name).value = schema.defaults[name];
+  });
+  schema.reactors.forEach(function(rid) {
+    schema.table_params.forEach(function(name) {
+      const input = document.getElementById('c_' + rid + '_' + name);
+      input.dataset.base = schema.defaults[name];
+      input.value = schema.defaults[name];
+      markChanged(input);
+    });
+  });
+  status('Valores por defecto restaurados (recordá «Aplicar cambios»)');
+}
+
+function payload() {
+  const values = {};
+  schema.global_params.forEach(function(name) {
+    values[name] = Number(document.getElementById('g_' + name).value);
+  });
+  const reactor_values = {};
+  schema.reactors.forEach(function(rid) {
+    const row = {};
+    schema.table_params.forEach(function(name) {
+      row[name] = document.getElementById('c_' + rid + '_' + name).value;
+    });
+    reactor_values[rid] = row;
+  });
+  return {
+    setup: currentSetup(),
+    values: values,
+    reactor_values: reactor_values,
+    acceleration: Number(document.getElementById('acceleration').value),
+    step_minutes: Number(document.getElementById('step_minutes').value)
+  };
+}
+
+async function getSchema(loadValues) {
+  const setup = currentSetup();
+  schema = await (await fetch('/api/schema?setup=' + encodeURIComponent(setup))).json();
+  buildForm();
+  if (loadValues) await getConfig();
+}
+
+async function getConfig() {
+  const cfg = await (await fetch('/api/config?setup=' + encodeURIComponent(currentSetup()))).json();
+  if (cfg.acceleration !== undefined) document.getElementById('acceleration').value = cfg.acceleration;
+  if (cfg.step_minutes !== undefined) document.getElementById('step_minutes').value = cfg.step_minutes;
+  if (cfg.values) {
+    schema.global_params.forEach(function(name) {
+      if (cfg.values[name] !== undefined) document.getElementById('g_' + name).value = cfg.values[name];
+    });
+  }
+  if (cfg.reactor_values && schema) {
+    schema.reactors.forEach(function(rid) {
+      const cells = cfg.reactor_values[rid] || {};
+      schema.table_params.forEach(function(name) {
+        const input = document.getElementById('c_' + rid + '_' + name);
+        if (input && cells[name] !== undefined) {
+          input.dataset.base = cells[name];
+          input.value = cells[name];
+          markChanged(input);
+        }
+      });
+    });
+  }
+}
+
+async function onSetupChange() {
+  status('');
+  setDesignPanel(false);
+  await getSchema(true);
+  await fetchData();
+}
+
+async function regenerateParams() {
+  try {
+    const res = await fetch('/api/params', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({setup: currentSetup()})
+    });
+    const data = await res.json();
+    status(data.ok ? 'Parámetros regenerados (' + data.setup + ')' : data.error, !data.ok);
+  } catch (e) { status(e.message, true); }
+}
+
+async function toggleDesign() {
+  const visible = document.getElementById('designPanel').style.display !== 'none';
+  if (!visible) {
+    setDesignPanel(true);
+    try {
+      await getConfig();
+      status('Tabla desplegada (' + currentSetup() + '). Editá valores y presioná «Aplicar cambios» para guardar.');
+    } catch (e) { status('Error al cargar la configuración: ' + e.message, true); }
+    return;
+  }
+  try {
+    const res = await fetch('/api/config', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload())
+    });
+    const data = await res.json();
+    status(data.ok ? 'Cambios aplicados: diseño/config guardados (' + data.setup + ')' : data.error, !data.ok);
+    if (data.ok) {
+      await getConfig();
+      setDesignPanel(false);
+    }
+  } catch (e) { status(e.message, true); }
+}
+
+async function regenerateLegacyDesign() {
+  try {
+    const res = await fetch('/api/design_legacy', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        setup: currentSetup(),
+        acceleration: Number(document.getElementById('acceleration').value),
+        step_minutes: Number(document.getElementById('step_minutes').value)
+      })
+    });
+    const data = await res.json();
+    status(data.ok ? 'Diseño regenerado en disco con function_create_design.py (' + data.setup + '). La tabla quedó como estaba.' : data.error, !data.ok);
+    if (data.ok && document.getElementById('designPanel').style.display !== 'none') {
+      await getConfig();
+    }
+  } catch (e) { status(e.message, true); }
+}
+
+async function stopApp() {
+  if (pollTimer) clearTimeout(pollTimer);
+  document.getElementById('stopRunBtn').disabled = true;
+  try {
+    await fetch('/api/shutdown', {method: 'POST'});
+    status('App detenida. Podés cerrar esta pestaña.');
+  } catch (e) { status('No se pudo detener: ' + e.message, true); }
+}
+
+async function stopExecution() {
+  try {
+    const res = await fetch('/api/stop', {method: 'POST'});
+    const data = await res.json();
+    if (!data.ok) { status(data.error, true); return; }
+    status('Deteniendo ejecución...');
+    document.getElementById('stopRunBtn').disabled = true;
+  } catch (e) { status(e.message, true); }
+}
+
+async function runSimulator() {
+  if (document.getElementById('designPanel').style.display !== 'none') {
+    status('Hay cambios de diseño sin aplicar. Presioná «Aplicar cambios» (o cerrá la tabla) antes de ejecutar.', true);
+    return;
+  }
+  try {
+    const res = await fetch('/api/run', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        setup: currentSetup(),
+        acceleration: Number(document.getElementById('acceleration').value),
+        step_minutes: Number(document.getElementById('step_minutes').value)
+      })
+    });
+    const data = await res.json();
+    if (!data.ok) { status(data.error, true); return; }
+    status('Ejecutando simulación (usando diseño/config en disco)...');
+    document.getElementById('runBtn').disabled = true;
+    document.getElementById('stopRunBtn').disabled = false;
+    pollStatus();
+  } catch (e) { status(e.message, true); }
+}
+
+async function pollStatus() {
+  const data = await (await fetch('/api/status')).json();
+  status('[' + data.status + '] ' + data.message, data.status === 'error');
+  if (data.status === 'running') {
+    pollTimer = setTimeout(pollStatus, 1000);
+  } else {
+    pollTimer = null;
+    document.getElementById('runBtn').disabled = false;
+    document.getElementById('stopRunBtn').disabled = true;
+    if (data.status === 'done' || data.status === 'stopped') fetchData();
+  }
+}
+
+function buildPlots(names) {
+  plotNames = names.slice();
+  const plots = document.getElementById('plots');
+  plots.innerHTML = '';
+  ['Feed acumulado (ml)'].concat(names).forEach(function(name) {
+    const id = name === 'Feed acumulado (ml)' ? 'Feed' : name;
+    const div = document.createElement('div');
+    div.className = 'panel';
+    const h = document.createElement('h3');
+    h.textContent = name;
+    const canvas = document.createElement('canvas');
+    canvas.id = id;
+    const tip = document.createElement('div');
+    tip.className = 'tip';
+    div.appendChild(h); div.appendChild(canvas); div.appendChild(tip);
+    plots.appendChild(div);
+  });
+}
+
+function buildLegend(rids) {
+  const legend = document.getElementById('legend');
+  legend.innerHTML = '';
+  rids.forEach(function(rid) {
+    const span = document.createElement('span');
+    const swatch = document.createElement('i');
+    swatch.style.background = reactorColor(rid);
+    span.appendChild(swatch);
+    span.appendChild(document.createTextNode(rid));
+    legend.appendChild(span);
+  });
+}
+
+async function fetchData() {
+  const rids = selectedReactors();
+  if (!rids.length) return;
+  const setup = encodeURIComponent(currentSetup());
+  try {
+    const responses = await Promise.all(rids.map(function(rid) {
+      return fetch('/api/data?setup=' + setup + '&reactor=' + encodeURIComponent(rid))
+        .then(function(r) { return r.json(); });
+    }));
+    const failed = responses.filter(function(d) { return d.error; });
+    const results = responses.filter(function(d) { return !d.error; });
+    if (!results.length) { status(failed[0] ? failed[0].error : 'sin datos', true); return; }
+    const names = results[0].species;
+    if (!plotNames || plotNames.join('|') !== names.join('|')) buildPlots(names);
+
+    const panels = {'Feed': []};
+    names.forEach(function(name) { panels[name] = []; });
+    results.forEach(function(data) {
+      const color = reactorColor(data.reactor);
+      panels.Feed.push({rid: data.reactor, x: data.feed_time, y: data.feed, color: color});
+      names.forEach(function(name) {
+        panels[name].push({rid: data.reactor, x: data.time, y: data.series[name], color: color});
+      });
+    });
+    Object.keys(panels).forEach(function(key) {
+      draw('canvas#' + key, panels[key]);
+    });
+    buildLegend(results.map(function(d) { return d.reactor; }));
+    const summary = results.map(function(d) {
+      const xv = d.current.Xv !== undefined ? d.current.Xv.toFixed(3) : '?';
+      return d.reactor + ': Xv=' + xv;
+    }).join(' · ');
+    status(summary + (failed.length ? ' · errores: ' + failed.length : ''));
+  } catch (e) {
+    status('Error al cargar resultados: ' + e.message, true);
+  }
+}
+
+function nearestIndex(xs, target) {
+  let lo = 0, hi = xs.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (xs[mid] < target) lo = mid + 1; else hi = mid;
+  }
+  if (lo > 0 && Math.abs(xs[lo - 1] - target) < Math.abs(xs[lo] - target)) return lo - 1;
+  return lo;
+}
+
+function draw(selector, seriesList) {
+  const canvas = document.querySelector(selector);
+  const ctx = canvas.getContext('2d');
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  canvas.width = w; canvas.height = h;
+  ctx.clearRect(0, 0, w, h);
+  const active = seriesList.filter(function(s) { return s.x && s.x.length; });
+  if (!active.length) return;
+  let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
+  active.forEach(function(s) {
+    for (let i = 0; i < s.x.length; i++) {
+      if (s.x[i] < xmin) xmin = s.x[i];
+      if (s.x[i] > xmax) xmax = s.x[i];
+      if (s.y[i] < ymin) ymin = s.y[i];
+      if (s.y[i] > ymax) ymax = s.y[i];
+    }
+  });
+  const pad = 34, bottom = h - 22;
+  const sx = function(v) { return pad + (v - xmin) / (xmax - xmin || 1) * (w - pad - 8); };
+  const sy = function(v) { return bottom - (v - ymin) / (ymax - ymin || 1) * (bottom - 12); };
+  ctx.strokeStyle = '#ddd'; ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const yy = 12 + i * (bottom - 12) / 4;
+    ctx.beginPath(); ctx.moveTo(pad, yy); ctx.lineTo(w - 8, yy); ctx.stroke();
+  }
+  ctx.fillStyle = '#666'; ctx.font = '10px monospace';
+  ctx.fillText(ymax.toFixed(2), 2, 14);
+  ctx.fillText(ymin.toFixed(2), 2, bottom + 3);
+  ctx.fillText(xmin.toFixed(1) + ' h', pad, h - 5);
+  ctx.fillText(xmax.toFixed(1) + ' h', w - 52, h - 5);
+  ctx.lineWidth = active.length > 12 ? 1.2 : 2;
+  active.forEach(function(s) {
+    ctx.strokeStyle = s.color;
+    ctx.beginPath();
+    s.x.forEach(function(x, i) {
+      const px = sx(x), py = sy(s.y[i]);
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+  });
+  canvas.onmousemove = function(ev) {
+    const rect = canvas.getBoundingClientRect();
+    const mouseX = ev.clientX - rect.left;
+    const t = xmin + (mouseX - pad) / (w - pad - 8) * (xmax - xmin);
+    const lines = ['t=' + t.toFixed(2) + ' h'];
+    active.slice(0, 8).forEach(function(s) {
+      const i = nearestIndex(s.x, t);
+      lines.push(s.rid + ': ' + s.y[i].toFixed(4));
+    });
+    if (active.length > 8) lines.push('+' + (active.length - 8) + ' más');
+    canvas.parentElement.querySelector('.tip').textContent = lines.join('\n');
+  };
+  canvas.onmouseleave = function() {
+    canvas.parentElement.querySelector('.tip').textContent = '';
+  };
+}
+
+getSchema(true).then(fetchData).catch(function(e) { status(e.message, true); });
+</script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+Time final 14.0
+run_sim(): 23.71 s
+acceleration: 54000.0
+iter: 1 time: 14.0
+wells: 96 species: 10 All points/species: 2801
+Sample Xv/Glucosa/Acetato/GFP: 1
+Sample DOT / DOT_ss: 350 / 350
+Sample pH / pH_ss: 140 / 140
+Xv final: 1.2515464170084225
+Glucose final: 0.0
+real DOT / pH: 99.99980952691995 / 6.85768119601705
+DB DOT / pH (sensores): 99.90701099208994 / 6.90405432255056
+OD600 samples: 1 time [s]: 50400.0
+DOT samples: 350 time [s]: 50400.0
+pH samples: 140 time [s]: 50400.0
+Glucose samples: 1 time [s]: 50400.0
+Acetate samples: 1 time [s]: 50400.0
+Fluo_GFP samples: 1 time [s]: 50400.0
+cumulated feed key present: False
+Simulacion finalizada para 96well
